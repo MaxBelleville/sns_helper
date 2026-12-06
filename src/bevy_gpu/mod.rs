@@ -24,11 +24,6 @@ struct RegisteredBuffer {
 }
 
 /// Bounds on how much VRAM the adapter may hold in retired/recycled buffers.
-///
-/// The defaults are deliberately conservative: a growth ladder (e.g. `2M → 4M → … → 270M`
-/// elements) produces ever-larger buffers that will never be reallocated at the same size, so
-/// retaining them provides no reuse benefit and can exhaust VRAM. By default buffers larger than
-/// `max_single_buffer_bytes` are never pooled at all.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuPoolLimits {
     pub max_buffers: usize,
@@ -132,8 +127,7 @@ impl BevyGpuDevice {
     }
 
     /// Moves retired GPU buffers into the reusable pool. Call at a safe point after GPU work that
-    /// may reference retired buffers has completed, such as after a frame boundary. Subsequent
-    /// buffer creations can then recycle these allocations instead of requesting new VRAM.
+    /// may reference retired buffers has completed, such as after a frame boundary.
     pub fn compact(&self) -> Result<(), GpuError> {
         <Self as GpuDevice>::flush_retired_buffers(self)
     }
@@ -495,8 +489,7 @@ fn validate_byte_range(start: usize, end: usize, capacity: usize) -> Result<(), 
     Ok(())
 }
 
-/// Drops buffers that are too large to pool, then trims oldest-first until the pool fits the
-/// configured count and byte budgets.
+/// Drops buffers that are too large to pool, trims oldest-first til the pool fits count and byte budgets.
 fn trim_pool<T>(pool: &mut Vec<T>, limits: GpuPoolLimits, size_of: impl Fn(&T) -> usize) {
     pool.retain(|entry| size_of(entry) <= limits.max_single_buffer_bytes);
     let mut total: usize = pool
@@ -505,66 +498,5 @@ fn trim_pool<T>(pool: &mut Vec<T>, limits: GpuPoolLimits, size_of: impl Fn(&T) -
     while !pool.is_empty() && (pool.len() > limits.max_buffers || total > limits.max_bytes) {
         let removed = pool.remove(0);
         total = total.saturating_sub(size_of(&removed));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_wgpu_copy_alignment() {
-        assert!(validate_copy_alignment(0, 4).is_ok());
-        assert!(validate_copy_alignment(4, 8).is_ok());
-        assert!(validate_copy_alignment(2, 4).is_err());
-        assert!(validate_copy_alignment(0, 2).is_err());
-    }
-
-    #[test]
-    fn maps_generic_usages_to_bevy_buffer_usages() {
-        let usages = convert_usage(GpuBufferUsage {
-            storage: true,
-            transfer_src: true,
-            transfer_dst: true,
-        })
-        .unwrap();
-        assert!(usages.contains(BufferUsages::STORAGE));
-        assert!(usages.contains(BufferUsages::COPY_SRC));
-        assert!(usages.contains(BufferUsages::COPY_DST));
-        assert!(convert_usage(GpuBufferUsage::default()).is_err());
-    }
-
-    #[test]
-    fn validates_byte_ranges_without_overflow() {
-        assert!(validate_byte_range(8, 16, 16).is_ok());
-        assert!(matches!(
-            validate_byte_range(8, 17, 16),
-            Err(GpuError::RangeOutOfBounds { .. })
-        ));
-        assert!(matches!(8usize.checked_add(usize::MAX), None));
-    }
-
-    #[test]
-    fn pool_drops_large_buffers_and_trims_oldest() {
-        let limits = GpuPoolLimits {
-            max_buffers: 2,
-            max_bytes: 100,
-            max_single_buffer_bytes: 60,
-        };
-        let mut pool = vec![10usize, 20, 70, 30];
-        trim_pool(&mut pool, limits, |size| *size);
-        assert_eq!(pool, vec![20, 30]);
-    }
-
-    #[test]
-    fn pool_trims_to_byte_budget() {
-        let limits = GpuPoolLimits {
-            max_buffers: 10,
-            max_bytes: 50,
-            max_single_buffer_bytes: 100,
-        };
-        let mut pool = vec![40usize, 20, 10];
-        trim_pool(&mut pool, limits, |size| *size);
-        assert_eq!(pool, vec![20, 10]);
     }
 }

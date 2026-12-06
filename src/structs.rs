@@ -77,10 +77,7 @@ impl Vec2 {
     }
 }
 
-/// The six face directions of a cubic voxel, in the fixed ordinal order the compute
-/// shader also enumerates them. `dir` is the neighbor offset and `normal` the outward
-/// normal (both in cell-space); corners are the four CCW-from-outside quad corners
-/// relative to the voxel's minimum corner, triangulated as (0, 1, 2) (0, 2, 3).
+
 pub const CUBE_FACES: [CubeFace; 6] = [
     // +x: cross((b - a), (c - a)) = (1, 0, 0)
     CubeFace {
@@ -156,9 +153,11 @@ impl<T> LinearAllocator<T> {
     pub fn clear(&mut self) {
         self.storage.clear();
     }
+
     pub fn slice(&self, start: usize, count: usize) -> &[T] {
         &self.storage[start..start + count]
     }
+
     pub fn slice_range(&self, from: usize, to: usize) -> &[T] {
         &self.storage[from..to]
     }

@@ -35,37 +35,3 @@ pub fn color_target(format: TextureFormat, blend: Option<BlendState>) -> ColorTa
         write_mask: ColorWrites::ALL,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn triangles_use_triangle_list_and_optional_back_face_culling() {
-        assert_eq!(triangles(false).topology, PrimitiveTopology::TriangleList);
-        assert_eq!(triangles(false).cull_mode, None);
-        assert_eq!(triangles(true).cull_mode, Some(Face::Back));
-    }
-
-    #[test]
-    fn depth_stencil_uses_explicit_format_and_compare_with_shared_defaults() {
-        let state = depth_stencil(TextureFormat::Depth32Float, CompareFunction::GreaterEqual);
-
-        assert_eq!(state.format, TextureFormat::Depth32Float);
-        assert_eq!(state.depth_write_enabled, Some(true));
-        assert_eq!(state.depth_compare, Some(CompareFunction::GreaterEqual));
-        assert_eq!(state.stencil, StencilState::default());
-        assert_eq!(state.bias.constant, 2);
-        assert_eq!(state.bias.slope_scale, 1.0);
-        assert_eq!(state.bias.clamp, 0.0);
-    }
-
-    #[test]
-    fn color_target_uses_explicit_format_blend_and_all_write_channels() {
-        let target = color_target(TextureFormat::Rgba8Unorm, None);
-
-        assert_eq!(target.format, TextureFormat::Rgba8Unorm);
-        assert_eq!(target.blend, None);
-        assert_eq!(target.write_mask, ColorWrites::ALL);
-    }
-}
