@@ -1,4 +1,10 @@
-//! Optional adapter from the backend-agnostic GPU API to Bevy's render device and queue.
+//! Bevy GPU adapter and renderer-agnostic render-state and attachment helpers.
+
+pub mod attachments;
+pub mod pipeline;
+
+pub use attachments::{clear_color, clear_depth, load_color, load_depth};
+pub use pipeline::{color_target, depth_stencil, triangles};
 
 use crate::gpu::{GpuBufferHandle, GpuBufferUsage, GpuCompletion, GpuDevice, GpuError};
 use bevy_render::render_resource::{
@@ -96,7 +102,9 @@ impl BevyGpuDevice {
     pub fn set_pool_limits(&self, limits: GpuPoolLimits) {
         *self.pool_limits.lock().unwrap() = limits;
         let mut pool = self.recycled_buffers.lock().unwrap();
-        trim_pool(&mut pool, limits, |entry: &RegisteredBuffer| entry.size_bytes);
+        trim_pool(&mut pool, limits, |entry: &RegisteredBuffer| {
+            entry.size_bytes
+        });
     }
 
     /// Clones a Bevy buffer resource for use in render bindings or command encoders.
@@ -381,18 +389,21 @@ impl GpuDevice for BevyGpuDevice {
             .lock()
             .map_err(|_| GpuError::Backend("GPU buffer registry lock poisoned".into()))?
             .remove(&handle.raw())
-            .ok_or_else(|| GpuError::Backend(format!("unknown GPU buffer handle {}", handle.raw())))?;
+            .ok_or_else(|| {
+                GpuError::Backend(format!("unknown GPU buffer handle {}", handle.raw()))
+            })?;
         let limits = *self
             .pool_limits
             .lock()
             .map_err(|_| GpuError::Backend("pool limits lock poisoned".into()))?;
         {
-            let mut retired = self
-                .retired_buffers
-                .lock()
-                .map_err(|_| GpuError::Backend("retired GPU buffer registry lock poisoned".into()))?;
+            let mut retired = self.retired_buffers.lock().map_err(|_| {
+                GpuError::Backend("retired GPU buffer registry lock poisoned".into())
+            })?;
             retired.push(registered);
-            trim_pool(&mut retired, limits, |entry: &RegisteredBuffer| entry.size_bytes);
+            trim_pool(&mut retired, limits, |entry: &RegisteredBuffer| {
+                entry.size_bytes
+            });
         }
         Ok(())
     }
@@ -414,7 +425,9 @@ impl GpuDevice for BevyGpuDevice {
                 .lock()
                 .map_err(|_| GpuError::Backend("recycled GPU buffer pool lock poisoned".into()))?;
             pool.extend(drained);
-            trim_pool(&mut pool, limits, |entry: &RegisteredBuffer| entry.size_bytes);
+            trim_pool(&mut pool, limits, |entry: &RegisteredBuffer| {
+                entry.size_bytes
+            });
         }
         Ok(())
     }
@@ -486,12 +499,10 @@ fn validate_byte_range(start: usize, end: usize, capacity: usize) -> Result<(), 
 /// configured count and byte budgets.
 fn trim_pool<T>(pool: &mut Vec<T>, limits: GpuPoolLimits, size_of: impl Fn(&T) -> usize) {
     pool.retain(|entry| size_of(entry) <= limits.max_single_buffer_bytes);
-    let mut total: usize = pool.iter().fold(0, |sum, entry| {
-        sum.saturating_add(size_of(entry))
-    });
-    while !pool.is_empty()
-        && (pool.len() > limits.max_buffers || total > limits.max_bytes)
-    {
+    let mut total: usize = pool
+        .iter()
+        .fold(0, |sum, entry| sum.saturating_add(size_of(entry)));
+    while !pool.is_empty() && (pool.len() > limits.max_buffers || total > limits.max_bytes) {
         let removed = pool.remove(0);
         total = total.saturating_sub(size_of(&removed));
     }

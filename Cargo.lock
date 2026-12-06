@@ -2613,6 +2613,7 @@ dependencies = [
 name = "sns_helper"
 version = "0.1.0"
 dependencies = [
+ "bevy_color",
  "bevy_math",
  "bevy_render",
  "bytemuck",
