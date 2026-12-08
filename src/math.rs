@@ -1,4 +1,4 @@
-use super::structs::{IVec2, IVec3, Vec2, Vec3};
+use super::structs::{IVec2, IVec3, UVec3, Vec2, Vec3};
 
 #[inline]
 pub fn div_floor(a: i32, b: i32) -> i32 {
@@ -14,6 +14,81 @@ pub fn div_floor(a: i32, b: i32) -> i32 {
 #[inline]
 pub fn div_floor_vec3(a: IVec3, b: i32) -> IVec3 {
     IVec3::new(div_floor(a.x, b), div_floor(a.y, b), div_floor(a.z, b))
+}
+
+#[inline]
+pub fn voxel_to_index(voxel: UVec3, dimensions: UVec3) -> u32 {
+    assert!(dimensions.x > 0 && dimensions.y > 0 && dimensions.z > 0);
+
+    let x = voxel.x % dimensions.x;
+    let y = voxel.y % dimensions.y;
+    let z = voxel.z % dimensions.z;
+
+    x + dimensions.x * y + dimensions.x * dimensions.y * z
+}
+
+#[inline]
+pub fn index_to_voxel(index: u32, dimensions: UVec3) -> UVec3 {
+    assert!(dimensions.x > 0 && dimensions.y > 0 && dimensions.z > 0);
+
+    let plane = dimensions.x * dimensions.y;
+    UVec3::new(
+        index % dimensions.x,
+        (index / dimensions.x) % dimensions.y,
+        index / plane,
+    )
+}
+
+pub fn flip_y_vec(vec: UVec3, scale: u32) -> UVec3 {
+    UVec3::new(vec.x, flip_y(vec.y, scale), vec.z)
+}
+
+#[inline]
+pub fn flip_y(y: u32, height: u32) -> u32 {
+    assert!(height > 0 && y < height);
+    height - 1 - y
+}
+
+#[inline]
+pub fn box_dim(min: UVec3, max: UVec3) -> UVec3 {
+    UVec3::new(max.x - min.x + 1, max.y - min.y + 1, max.z - min.z + 1)
+}
+
+#[inline]
+pub fn oob(point: IVec3, dimensions: IVec3) -> bool {
+    point.x < 0
+        || point.y < 0
+        || point.z < 0
+        || point.x >= dimensions.x
+        || point.y >= dimensions.y
+        || point.z >= dimensions.z
+}
+
+#[inline]
+pub fn oob_range(min: IVec3, max: IVec3, dimensions: IVec3) -> bool {
+    max.x < 0
+        || max.y < 0
+        || max.z < 0
+        || min.x >= dimensions.x
+        || min.y >= dimensions.y
+        || min.z >= dimensions.z
+}
+
+#[inline]
+pub fn past_roof(point: IVec3, dimensions: IVec3) -> bool {
+    // True only when a coordinate is strictly beyond the last valid index.
+    point.x >= dimensions.x || point.y >= dimensions.y || point.z >= dimensions.z
+}
+
+#[inline]
+pub fn clamp_to_pos(point: IVec3, dimensions: IVec3) -> UVec3 {
+    assert!(dimensions.x > 0 && dimensions.y > 0 && dimensions.z > 0);
+
+    UVec3::new(
+        point.x.clamp(0, dimensions.x - 1) as u32,
+        point.y.clamp(0, dimensions.y - 1) as u32,
+        point.z.clamp(0, dimensions.z - 1) as u32,
+    )
 }
 
 fn mod_floor(a: i32, b: i32) -> i32 {

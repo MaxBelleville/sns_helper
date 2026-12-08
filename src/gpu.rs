@@ -567,14 +567,10 @@ mod tests {
         let device = MockDevice::default();
         let mut buffer = GpuBuffer::<u32>::new(&device, 4, test_usage()).unwrap();
 
-        buffer
-            .ensure_capacity_within(&device, 5, 6, true)
-            .unwrap();
+        buffer.ensure_capacity_within(&device, 5, 6, true).unwrap();
         assert_eq!(buffer.capacity(), 6);
 
-        assert!(buffer
-            .ensure_capacity_within(&device, 7, 6, true)
-            .is_err());
+        assert!(buffer.ensure_capacity_within(&device, 7, 6, true).is_err());
         assert_eq!(buffer.capacity(), 6);
     }
 }

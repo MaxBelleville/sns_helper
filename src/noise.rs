@@ -43,7 +43,6 @@ pub struct SampledNoise2d {
 
 impl SampledNoise2d {
     pub fn new(noise: Vec<f32>, width: usize, height: usize) -> Self {
-
         let expected_len = width
             .checked_mul(height)
             .expect("sampled noise dimensions overflow usize");
@@ -62,7 +61,6 @@ impl SampledNoise2d {
         }
     }
     pub fn get(&self, x_idx: usize, y_idx: usize) -> f32 {
-
         assert!(
             x_idx < self.width && y_idx < self.height,
             "noise coordinate out of bounds"

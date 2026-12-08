@@ -31,6 +31,11 @@ pub struct UVec3 {
     pub y: u32,
     pub z: u32,
 }
+impl UVec3 {
+    pub(crate) fn new(x: u32, y: u32, z: u32) -> Self {
+        Self { x, y, z }
+    }
+}
 
 #[cfg(not(feature = "bevy"))]
 #[derive(Debug, Default, Deserialize, Clone, Copy)]
@@ -76,7 +81,6 @@ impl Vec2 {
         Self { x, y }
     }
 }
-
 
 pub const CUBE_FACES: [CubeFace; 6] = [
     // +x: cross((b - a), (c - a)) = (1, 0, 0)
