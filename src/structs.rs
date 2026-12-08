@@ -31,6 +31,7 @@ pub struct UVec3 {
     pub y: u32,
     pub z: u32,
 }
+#[cfg(not(feature = "bevy"))]
 impl UVec3 {
     pub(crate) fn new(x: u32, y: u32, z: u32) -> Self {
         Self { x, y, z }
