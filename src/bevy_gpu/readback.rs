@@ -78,6 +78,11 @@ impl AsyncReadback {
         }
     }
 
+    /// Staging buffer handle for encoding `copy_buffer_to_buffer` into it.
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
     /// True when no copy is armed and no map is pending, so the caller may
     /// encode another copy into the staging buffer.
     pub fn can_copy(&self) -> bool {
