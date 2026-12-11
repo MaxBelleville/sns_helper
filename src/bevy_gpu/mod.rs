@@ -1,10 +1,14 @@
 //! Bevy GPU adapter and renderer-agnostic render-state and attachment helpers.
 
 pub mod attachments;
+pub mod bindings;
 pub mod pipeline;
+pub mod readback;
 
 pub use attachments::{clear_color, clear_depth, load_color, load_depth};
+pub use bindings::{CachedBindGroup, CachedBinding, EmptyBindGroup};
 pub use pipeline::{color_target, depth_stencil, triangles};
+pub use readback::AsyncReadback;
 
 use crate::gpu::{GpuBufferHandle, GpuBufferUsage, GpuCompletion, GpuDevice, GpuError};
 use bevy_render::render_resource::{

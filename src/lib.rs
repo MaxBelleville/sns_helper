@@ -1,7 +1,9 @@
 #[cfg(feature = "bevy_gpu")]
 pub mod bevy_gpu;
+pub mod env;
 mod gpu;
 mod math;
+pub mod metrics;
 mod noise;
 
 #[cfg(feature = "simdnoise")]
@@ -23,8 +25,10 @@ pub mod prelude {
     pub use crate::IterableField;
     #[cfg(feature = "bevy_gpu")]
     pub use crate::bevy_gpu::*;
+    pub use crate::env::*;
     pub use crate::gpu::*;
     pub use crate::math::*;
+    pub use crate::metrics::*;
     pub use crate::noise::*;
     #[cfg(feature = "simdnoise")]
     pub use crate::simdnoise::SimdNoiseBackend;
