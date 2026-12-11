@@ -5,9 +5,15 @@ use bevy_render::renderer::RenderDevice;
 
 /// Caches one value alongside the key that produced it, rebuilding only when
 /// the key changes. Keys only need [`PartialEq`]; values need no bounds.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CachedBinding<K, V> {
     entry: Option<(K, V)>,
+}
+
+impl<K, V> Default for CachedBinding<K, V> {
+    fn default() -> Self {
+        Self { entry: None }
+    }
 }
 
 impl<K: PartialEq, V> CachedBinding<K, V> {
@@ -90,6 +96,16 @@ mod tests {
         assert_eq!(cache.get(), Some(&70));
 
         cache.clear();
+        assert!(cache.get().is_none());
+    }
+
+    #[test]
+    fn default_does_not_require_key_or_value_to_implement_default() {
+        #[derive(PartialEq)]
+        struct NoDefault;
+
+        let cache = CachedBinding::<NoDefault, NoDefault>::default();
+
         assert!(cache.get().is_none());
     }
 }
