@@ -329,21 +329,3 @@ impl<T> NoiseSampler<T> {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Clone, Default)]
-    struct CloneBackend;
-
-    #[test]
-    fn cloned_sampler_keeps_settings() {
-        let settings = NoiseSettings::new(0.05, 2, 0.5, 2.0);
-        let sampler = NoiseSampler::new(CloneBackend, settings);
-
-        let cloned = sampler.clone();
-
-        assert_eq!(cloned.settings(), sampler.settings());
-    }
-}

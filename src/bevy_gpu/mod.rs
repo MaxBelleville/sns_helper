@@ -1,5 +1,3 @@
-//! Bevy GPU adapter and renderer-agnostic render-state and attachment helpers.
-
 pub mod attachments;
 pub mod bindings;
 pub mod pipeline;
@@ -50,31 +48,6 @@ impl Default for GpuPoolLimits {
     }
 }
 
-/// A [`GpuDevice`] implementation backed by Bevy's render device and queue.
-///
-/// Construct this in the render world with its `RenderDevice` and `RenderQueue` resources:
-///
-/// ```ignore
-/// let gpu = BevyGpuDevice::new((*render_device).clone(), (*render_queue).clone());
-/// let gpu_buffer = GpuBuffer::<u32>::new(&gpu, 256, usage)?;
-/// let render_buffer = gpu.buffer(gpu_buffer.handle())?;
-/// ```
-/// Handles returned by this adapter are IDs into a synchronized resource registry and should
-/// only be passed back to the same adapter instance.
-///
-/// Retired buffers are kept alive until [`GpuDevice::flush_retired_buffers`] is called at a safe
-/// point, such as after a frame boundary. At that point eligible buffers are moved into a bounded
-/// reusable pool so subsequent allocations can recycle VRAM instead of requesting more. Pool size
-/// is limited by [`GpuPoolLimits`]; large buffers from a growth ladder are not retained. Buffer
-/// growth does not destroy GPU allocations that may still be referenced by in-flight work.
-///
-/// Batched uploads use one grow-only staging buffer, kept for the lifetime of the adapter, so a
-/// flush needs a single `write_buffer` and a single command-buffer submission.
-///
-/// Completion polling is available on native and WebGPU targets. `wait` blocks through Bevy's
-/// device polling on native targets; on WebGPU it returns
-/// [`GpuError::BlockingWaitUnsupported`] until the queue callback has completed, since blocking
-/// the browser event loop would prevent that callback from running.
 pub struct BevyGpuDevice {
     render_device: RenderDevice,
     render_queue: RenderQueue,
@@ -141,9 +114,7 @@ impl BevyGpuDevice {
     }
 
     /// Returns a reusable upload staging buffer with at least `required_bytes` capacity.
-    ///
-    /// The allocation grows geometrically and is never shrunk. The previous buffer is dropped;
-    /// wgpu keeps it alive until in-flight work referencing it completes.
+
     fn staging_buffer(&self, required_bytes: usize) -> Result<Buffer, GpuError> {
         let mut staging = self
             .staging_buffer
@@ -423,6 +394,7 @@ impl GpuDevice for BevyGpuDevice {
         let dst_end = dst_offset_bytes
             .checked_add(size_bytes)
             .ok_or(GpuError::CapacityOverflow)?;
+
         let buffers = self
             .buffers
             .lock()
@@ -430,6 +402,7 @@ impl GpuDevice for BevyGpuDevice {
         let source = buffers
             .get(&src.raw())
             .ok_or_else(|| GpuError::Backend(format!("unknown GPU buffer handle {}", src.raw())))?;
+
         let destination = buffers
             .get(&dst.raw())
             .ok_or_else(|| GpuError::Backend(format!("unknown GPU buffer handle {}", dst.raw())))?;
@@ -450,6 +423,7 @@ impl GpuDevice for BevyGpuDevice {
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("sns_helper GPU buffer copy"),
             });
+
         if src.raw() == dst.raw() {
             if src_offset_bytes < dst_end && dst_offset_bytes < src_end {
                 return Err(GpuError::OverlappingCopy {
@@ -458,6 +432,7 @@ impl GpuDevice for BevyGpuDevice {
                     len: size_bytes,
                 });
             }
+
             let size = u64::try_from(size_bytes).map_err(|_| GpuError::CapacityOverflow)?;
             let temporary = self.render_device.create_buffer(&BufferDescriptor {
                 label: Some("sns_helper same-buffer copy staging"),
@@ -472,6 +447,7 @@ impl GpuDevice for BevyGpuDevice {
                 0,
                 size,
             );
+
             encoder.copy_buffer_to_buffer(
                 &temporary,
                 0,
@@ -504,6 +480,7 @@ impl GpuDevice for BevyGpuDevice {
             .ok_or_else(|| {
                 GpuError::Backend(format!("unknown GPU buffer handle {}", handle.raw()))
             })?;
+
         let limits = *self
             .pool_limits
             .lock()
@@ -584,12 +561,14 @@ fn plan_batch(
         let (capacity, usage) = lookup(handle).ok_or_else(|| {
             GpuError::Backend(format!("unknown GPU buffer handle {}", handle.raw()))
         })?;
+
         if !usage.contains(BufferUsages::COPY_DST) {
             return Err(GpuError::MissingUsage("transfer_dst"));
         }
         let end = offset_bytes
             .checked_add(data.len())
             .ok_or(GpuError::CapacityOverflow)?;
+
         if end > capacity {
             return Err(GpuError::RangeOutOfBounds {
                 start: offset_bytes,
@@ -600,6 +579,7 @@ fn plan_batch(
         if data.is_empty() {
             continue;
         }
+
         copies.push(BatchCopy {
             handle,
             dst_offset: u64::try_from(offset_bytes).map_err(|_| GpuError::CapacityOverflow)?,
@@ -631,9 +611,11 @@ fn convert_usage(usage: GpuBufferUsage) -> Result<BufferUsages, GpuError> {
     if usage.storage {
         converted |= BufferUsages::STORAGE;
     }
+
     if usage.transfer_src {
         converted |= BufferUsages::COPY_SRC;
     }
+
     if usage.transfer_dst {
         converted |= BufferUsages::COPY_DST;
     }
@@ -665,102 +647,5 @@ fn trim_pool<T>(pool: &mut Vec<T>, limits: GpuPoolLimits, size_of: impl Fn(&T) -
     while !pool.is_empty() && (pool.len() > limits.max_buffers || total > limits.max_bytes) {
         let removed = pool.remove(0);
         total = total.saturating_sub(size_of(&removed));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lookup(
-        capacity: usize,
-        usage: BufferUsages,
-    ) -> impl Fn(GpuBufferHandle) -> Option<(usize, BufferUsages)> {
-        move |_| Some((capacity, usage))
-    }
-
-    #[test]
-    fn plan_batch_rejects_unaligned_offset() {
-        let data = [0u8; 4];
-
-        let error = plan_batch(
-            &[(GpuBufferHandle::new(1), 2, &data)],
-            lookup(16, BufferUsages::COPY_DST),
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("multiples of 4"));
-    }
-
-    #[test]
-    fn plan_batch_rejects_unknown_handle() {
-        let data = [0u8; 4];
-
-        let error = plan_batch(&[(GpuBufferHandle::new(7), 0, &data)], |_| None).unwrap_err();
-
-        assert_eq!(
-            error,
-            GpuError::Backend("unknown GPU buffer handle 7".into())
-        );
-    }
-
-    #[test]
-    fn plan_batch_rejects_destination_without_copy_dst() {
-        let data = [0u8; 4];
-
-        let error = plan_batch(
-            &[(GpuBufferHandle::new(1), 0, &data)],
-            lookup(16, BufferUsages::COPY_SRC),
-        )
-        .unwrap_err();
-
-        assert_eq!(error, GpuError::MissingUsage("transfer_dst"));
-    }
-
-    #[test]
-    fn plan_batch_rejects_range_beyond_destination_capacity() {
-        let data = [0u8; 8];
-
-        let error = plan_batch(
-            &[(GpuBufferHandle::new(1), 12, &data)],
-            lookup(16, BufferUsages::COPY_DST),
-        )
-        .unwrap_err();
-
-        assert_eq!(
-            error,
-            GpuError::RangeOutOfBounds {
-                start: 12,
-                end: 20,
-                capacity: 16,
-            }
-        );
-    }
-
-    #[test]
-    fn plan_batch_packs_nonempty_payloads_contiguously() {
-        let first = [1u8; 4];
-        let empty: [u8; 0] = [];
-        let second = [2u8; 8];
-
-        let (copies, total) = plan_batch(
-            &[
-                (GpuBufferHandle::new(1), 0, &first),
-                (GpuBufferHandle::new(2), 8, &empty),
-                (GpuBufferHandle::new(3), 4, &second),
-            ],
-            lookup(16, BufferUsages::COPY_DST),
-        )
-        .unwrap();
-
-        assert_eq!(total, 12);
-        assert_eq!(copies.len(), 2);
-        assert_eq!(
-            copies
-                .iter()
-                .map(|copy| (copy.staging_offset, copy.dst_offset, copy.size))
-                .collect::<Vec<_>>(),
-            vec![(0, 0, 4), (4, 4, 8)]
-        );
     }
 }

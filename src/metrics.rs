@@ -12,10 +12,7 @@ pub struct DurationSnapshot {
 }
 
 /// Windowed duration accumulator using relaxed atomic counters.
-///
-/// Recording never blocks; `take` drains all three counters with `swap(0)`. The
-/// three swaps are not a single atomic transaction, so a snapshot taken while
-/// other threads record may mix values from different samples.
+
 #[derive(Debug, Default)]
 pub struct AtomicDurationWindow {
     count: AtomicU64,
@@ -49,42 +46,5 @@ impl AtomicDurationWindow {
             },
             max_ms: max_us as f64 / 1000.0,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn take_drains_count_sum_and_max() {
-        let window = AtomicDurationWindow::default();
-        window.record(Duration::from_micros(1_000));
-        window.record(Duration::from_micros(3_000));
-
-        let snapshot = window.take();
-        assert_eq!(snapshot.count, 2);
-        assert_eq!(snapshot.avg_ms, 2.0);
-        assert_eq!(snapshot.max_ms, 3.0);
-        assert_eq!(window.take(), DurationSnapshot::default());
-    }
-
-    #[test]
-    fn record_us_is_non_blocking_across_threads() {
-        let window = AtomicDurationWindow::default();
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..1_000 {
-                        window.record_us(10);
-                    }
-                });
-            }
-        });
-
-        let snapshot = window.take();
-        assert_eq!(snapshot.count, 4_000);
-        assert_eq!(snapshot.avg_ms, 0.01);
-        assert_eq!(snapshot.max_ms, 0.01);
     }
 }

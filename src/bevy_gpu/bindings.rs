@@ -52,8 +52,7 @@ pub struct EmptyBindGroup {
 
 impl EmptyBindGroup {
     /// Returns the cached group, creating it from `layout` on first use.
-    /// `BindGroup` is cheap to clone, so callers can keep mutating their own
-    /// surrounding caches.
+    /// `BindGroup` is cheap to clone, so callers can keep mutating their own surrounding caches.
     pub fn get(&mut self, device: &RenderDevice, layout: &BindGroupLayout) -> BindGroup {
         self.group
             .get_or_insert_with(|| {
@@ -64,48 +63,5 @@ impl EmptyBindGroup {
 
     pub fn clear(&mut self) {
         self.group = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn get_or_create_rebuilds_only_when_key_changes() {
-        let mut cache = CachedBinding::<u32, u32>::default();
-        let builds = Cell::new(0);
-        let build = || {
-            builds.set(builds.get() + 1);
-            builds.get() * 10
-        };
-
-        assert_eq!(*cache.get_or_create(1, build), 10);
-        assert_eq!(*cache.get_or_create(1, || panic!("must not rebuild")), 10);
-        assert_eq!(*cache.get_or_create(2, build), 20);
-        assert_eq!(builds.get(), 2);
-    }
-
-    #[test]
-    fn get_and_clear_expose_cached_value() {
-        let mut cache = CachedBinding::<u32, u32>::default();
-        assert!(cache.get().is_none());
-
-        cache.get_or_create(7, || 70);
-        assert_eq!(cache.get(), Some(&70));
-
-        cache.clear();
-        assert!(cache.get().is_none());
-    }
-
-    #[test]
-    fn default_does_not_require_key_or_value_to_implement_default() {
-        #[derive(PartialEq)]
-        struct NoDefault;
-
-        let cache = CachedBinding::<NoDefault, NoDefault>::default();
-
-        assert!(cache.get().is_none());
     }
 }

@@ -18,6 +18,7 @@ pub fn make_iterable(input: &DeriveInput, fields: &[&Field]) -> syn::Result<Toke
             Some((kind, item_ty)) => (kind, item_ty),
             None => (FieldKind::Scalar, field.ty.clone()),
         };
+
         let key = quote!(#item_ty).to_string();
         let entry = grouped.entry(key).or_insert_with(|| (item_ty, Vec::new()));
         entry.1.push((kind, field));

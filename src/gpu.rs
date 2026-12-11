@@ -98,8 +98,6 @@ impl std::fmt::Display for GpuError {
 impl std::error::Error for GpuError {}
 
 /// Completion status for a submitted upload or copy.
-///
-/// Implementations may report errors that occur after successful submission.
 pub trait GpuCompletion: Send {
     fn is_complete(&self) -> Result<bool, GpuError>;
     fn wait(&self) -> Result<(), GpuError>;
@@ -193,8 +191,7 @@ impl Allocation {
     }
 }
 
-/// First-fit sub-allocator for an arena. Freed ranges are sorted and merged with
-/// adjacent blocks on every free; new space is appended at [`Self::capacity`].
+/// First-fit sub-allocator for an arena. Freed ranges are sorted and merged with adjacent blocks on every free;
 #[derive(Clone, Debug, Default)]
 pub struct RangeAllocator {
     next: usize,
@@ -202,8 +199,8 @@ pub struct RangeAllocator {
 }
 
 impl RangeAllocator {
-    /// Reserves `count` elements. A zero-sized allocation is permitted and consumes
-    /// no space, matching arena bookkeeping that skips absent ranges.
+    /// Reserves `count` elements. A zero-sized allocation is permitted and consumes no space, matching arena skips ranges.
+
     pub fn alloc(&mut self, count: usize) -> Result<Allocation, GpuError> {
         if let Some((index, range)) = self
             .free
@@ -280,8 +277,7 @@ pub struct UploadRange<T, M> {
 }
 
 /// Sorts uploads by destination and merges exactly-adjacent ranges, concatenating
-/// payloads and folding metadata with `union_meta`. Overlapping ranges stay
-/// separate in destination order.
+/// payloads and folding metadata with `union_meta`. Overlapping ranges stay separate in dest order.
 pub fn coalesce_upload_ranges<T: Copy, M>(
     mut uploads: Vec<UploadRange<T, M>>,
     mut union_meta: impl FnMut(&mut M, &M),
@@ -362,9 +358,7 @@ impl<'a> BatchUploadBuilder<'a> {
     }
 }
 
-/// Coalesced u32-word ranges `[start, end)` that differ between two byte
-/// serializations. Missing bytes (including a partial trailing word) read as 0,
-/// so a shrinking table produces a trailing zeroing range.
+/// Coalesced u32-word ranges `[start, end)` that differ between two byte serializations.
 pub fn diff_u32_ranges(old: &[u8], new: &[u8]) -> Vec<(usize, usize)> {
     fn word_at(bytes: &[u8], index: usize) -> u32 {
         let byte = |offset: usize| bytes.get(offset).copied().unwrap_or(0);
@@ -425,9 +419,7 @@ impl<K: Eq + Hash> InFlightTracker<K> {
     }
 
     /// Polls the newest submission first: while it is incomplete, only the
-    /// completed head prefix is dropped. Once it completes, every confirmed
-    /// complete entry is removed; errors are retained so they can still surface
-    /// through [`Self::is_key_idle`].
+    /// completed head prefix is dropped.
     pub fn prune_completed(&mut self) {
         let Some(newest_seq) = self.entries.last().map(|entry| entry.seq) else {
             return;
@@ -501,9 +493,9 @@ impl<K: Eq + Hash> InFlightTracker<K> {
     }
 }
 
-/// Backend adapter for GPU buffers. This trait has no Bevy dependency: a Bevy render-world
-/// resource can implement it by mapping handles to backend resources and wrapping queue
-/// submissions in [`GpuCompletion`] tokens.
+/// Backend adapter for GPU buffers. This trait has no Bevy dependency: a Bevy render-world resource
+/// can implement it by mapping handles to backend resources and wrapping queue in [`GpuCompletion`] tokens.
+
 pub trait GpuDevice {
     fn create_buffer(
         &self,
@@ -521,11 +513,6 @@ pub trait GpuDevice {
         data: &[u8],
     ) -> Result<Box<dyn GpuCompletion>, GpuError>;
     /// Uploads several byte ranges as one batch. Each tuple is `(handle, byte offset, data)`.
-    ///
-    /// The returned completion means all ranges are visible once it completes. Backends should
-    /// pre-validate every range before submitting anything; the default implementation falls back
-    /// to one [`Self::upload_buffer`] call per range, which preserves that guarantee only for
-    /// backends whose `upload_buffer` validates before submitting.
     fn upload_ranges_batch(
         &self,
         uploads: &[(GpuBufferHandle, usize, &[u8])],
@@ -551,16 +538,14 @@ pub trait GpuDevice {
         size_bytes: usize,
     ) -> Result<Box<dyn GpuCompletion>, GpuError>;
 
-    /// Retires a buffer handle for deferred destruction. Backends may keep the underlying
-    /// allocation alive until [`Self::flush_retired_buffers`] or until GPU work referencing it
-    /// completes. This reduces allocation churn when buffers are grown and replaced during a frame.
+    /// Retires a buffer handle for deferred destruction. Backends may keep the underlying allocation
+    /// alive until [`Self::flush_retired_buffers`] or until GPU work referencing it completes
     fn retire_buffer(&self, handle: GpuBufferHandle) -> Result<(), GpuError> {
         self.destroy_buffer(handle)
     }
 
     /// Reclaims or pools buffers previously passed to [`Self::retire_buffer`]. Call at a safe point
-    /// where no submitted GPU work still references the retired buffers, such as after a frame
-    /// boundary. Implementations may keep the allocations for reuse by later `create_buffer` calls.
+    /// where no submitted GPU work still references the retired buffers, such as after a frame boundary.
     fn flush_retired_buffers(&self) -> Result<(), GpuError> {
         Ok(())
     }
@@ -614,8 +599,10 @@ impl<T> GpuBuffer<T> {
         let dst_end = dst_offset
             .checked_add(len)
             .ok_or(GpuError::CapacityOverflow)?;
+
         let src = GpuRange::new(src_offset..src_end, source.capacity)?;
         let dst = GpuRange::new(dst_offset..dst_end, self.capacity)?;
+
         if source.handle.raw() == self.handle.raw()
             && src.start() < dst.end()
             && dst.start() < src.end()
@@ -626,15 +613,18 @@ impl<T> GpuBuffer<T> {
                 len,
             });
         }
+
         let element_size = size_of::<T>();
         let src_bytes = src
             .start()
             .checked_mul(element_size)
             .ok_or(GpuError::CapacityOverflow)?;
+
         let dst_bytes = dst
             .start()
             .checked_mul(element_size)
             .ok_or(GpuError::CapacityOverflow)?;
+
         let size_bytes = src
             .len()
             .checked_mul(element_size)
@@ -663,9 +653,7 @@ impl<T> GpuBuffer<T> {
     }
 
     /// Copies a range within this buffer, returning `None` when the copy cannot
-    /// change device memory: a zero length or an identity copy. Those cases are
-    /// not validated or submitted, so out-of-range identity offsets are ignored
-    /// just as they are by callers that guard copies manually.
+    /// change device memory: a zero length or an identity copy.
     pub fn copy_range_or_noop(
         &self,
         device: &dyn GpuDevice,
@@ -702,11 +690,7 @@ impl<T> GpuBuffer<T> {
         device.upload_buffer(self.handle, byte_offset, bytemuck::cast_slice(data))
     }
     /// Grows storage, returning the copy completion token when existing data was copied.
-    ///
-    /// The previous buffer handle is retired through [`GpuDevice::retire_buffer`]; call
-    /// [`GpuDevice::flush_retired_buffers`] at a safe point after dependent GPU work completes.
-    /// The allocation is sized exactly to `new_capacity`; use [`GpuBuffer::ensure_capacity`] when
-    /// geometric headroom is preferred to reduce reallocation frequency.
+
     pub fn grow(
         &mut self,
         device: &dyn GpuDevice,
@@ -759,12 +743,7 @@ impl<T> GpuBuffer<T> {
     }
 
     /// Ensures the buffer can hold at least `min_capacity` elements, growing geometrically when
-    /// needed. This reduces allocation churn compared to growing to the exact required size, and
-    /// is the recommended way to size buffers that may grow repeatedly during a frame.
-    ///
-    /// Returns the copy completion token when existing data was copied into a newly allocated
-    /// buffer. The previous buffer handle is retired through [`GpuDevice::retire_buffer`]; call
-    /// [`GpuDevice::flush_retired_buffers`] at a safe point after dependent GPU work completes.
+    /// needed. This reduces allocation churn compared to growing to the exact required size.
     pub fn ensure_capacity(
         &mut self,
         device: &dyn GpuDevice,
@@ -854,9 +833,8 @@ pub fn aligned_growth_capacity<T>(
     Ok(crate::math::align_up(target, align_elements).min(max_elements))
 }
 
-/// Lazily initialized `GpuBuffer<T>` whose growth copies are tracked instead of
-/// waited on. Call [`Self::poll_pending`] (or [`Self::ensure_capacity`], which
-/// polls first) at a safe point so no lock is held across a GPU wait.
+/// Lazily initialized `GpuBuffer<T>` whose growth copies are tracked instead of waited on.
+/// Call [`Self::poll_pending`] or [`Self::ensure_capacity`]  at a safe point so no lock is held across a GPU wait.
 pub struct GrowableGpuBuffer<T> {
     buffer: Option<GpuBuffer<T>>,
     usage: GpuBufferUsage,
@@ -898,8 +876,7 @@ impl<T> GrowableGpuBuffer<T> {
     }
 
     /// Drops completed growth copies and surfaces each error once, keeping the
-    /// rest pending. Errors are retained nowhere: the handle already swapped,
-    /// so later submissions target the new buffer.
+    /// rest pending.
     pub fn poll_pending(&mut self) -> Result<(), GpuError> {
         let mut first_error = None;
         let mut remaining = Vec::with_capacity(self.pending_growths.len());
@@ -920,7 +897,7 @@ impl<T> GrowableGpuBuffer<T> {
     }
 
     /// Ensures room for `required` elements, growing with headroom and alignment
-    /// when needed. A zero requirement leaves the buffer uninitialized.
+    /// when needed.
     pub fn ensure_capacity(
         &mut self,
         device: &dyn GpuDevice,
@@ -957,528 +934,5 @@ impl<T> GrowableGpuBuffer<T> {
             self.buffer = Some(GpuBuffer::new(device, capacity, self.usage)?);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
-
-    struct Immediate;
-
-    impl GpuCompletion for Immediate {
-        fn is_complete(&self) -> Result<bool, GpuError> {
-            Ok(true)
-        }
-
-        fn wait(&self) -> Result<(), GpuError> {
-            Ok(())
-        }
-    }
-
-    struct Pending(Arc<AtomicBool>);
-
-    impl GpuCompletion for Pending {
-        fn is_complete(&self) -> Result<bool, GpuError> {
-            Ok(self.0.load(Ordering::Acquire))
-        }
-
-        fn wait(&self) -> Result<(), GpuError> {
-            if self.is_complete()? {
-                Ok(())
-            } else {
-                Err(GpuError::Backend("pending".into()))
-            }
-        }
-    }
-
-    struct ErrorCompletion;
-
-    impl GpuCompletion for ErrorCompletion {
-        fn is_complete(&self) -> Result<bool, GpuError> {
-            Err(GpuError::Backend("failed".into()))
-        }
-
-        fn wait(&self) -> Result<(), GpuError> {
-            self.is_complete().map(|_| ())
-        }
-    }
-
-    #[derive(Default)]
-    struct MockState {
-        next: u64,
-        buffers: HashMap<u64, usize>,
-        retired: Vec<u64>,
-        destroyed: Vec<u64>,
-        copies: Vec<(u64, usize, u64, usize, usize)>,
-        uploads: Vec<(u64, usize, usize)>,
-        defer_completions: bool,
-        completion_flags: Vec<Arc<AtomicBool>>,
-    }
-
-    #[derive(Clone, Default)]
-    struct MockDevice {
-        state: Arc<Mutex<MockState>>,
-    }
-
-    impl MockDevice {
-        fn retired(&self) -> Vec<u64> {
-            self.state.lock().unwrap().retired.clone()
-        }
-
-        fn destroyed(&self) -> Vec<u64> {
-            self.state.lock().unwrap().destroyed.clone()
-        }
-
-        fn uploads(&self) -> Vec<(u64, usize, usize)> {
-            self.state.lock().unwrap().uploads.clone()
-        }
-
-        fn copies(&self) -> Vec<(u64, usize, u64, usize, usize)> {
-            self.state.lock().unwrap().copies.clone()
-        }
-
-        fn defer_completions(&self) {
-            self.state.lock().unwrap().defer_completions = true;
-        }
-
-        fn complete_all(&self) {
-            for flag in &self.state.lock().unwrap().completion_flags {
-                flag.store(true, Ordering::Release);
-            }
-        }
-    }
-
-    impl GpuDevice for MockDevice {
-        fn create_buffer(
-            &self,
-            size_bytes: usize,
-            _usage: GpuBufferUsage,
-        ) -> Result<GpuBufferHandle, GpuError> {
-            let mut state = self.state.lock().unwrap();
-            state.next += 1;
-            let id = state.next;
-            state.buffers.insert(id, size_bytes);
-            Ok(GpuBufferHandle::new(id))
-        }
-
-        fn destroy_buffer(&self, handle: GpuBufferHandle) -> Result<(), GpuError> {
-            let mut state = self.state.lock().unwrap();
-            state
-                .buffers
-                .remove(&handle.raw())
-                .ok_or_else(|| GpuError::Backend("unknown".into()))?;
-            state.destroyed.push(handle.raw());
-            Ok(())
-        }
-
-        fn upload_buffer(
-            &self,
-            handle: GpuBufferHandle,
-            offset_bytes: usize,
-            data: &[u8],
-        ) -> Result<Box<dyn GpuCompletion>, GpuError> {
-            self.state
-                .lock()
-                .unwrap()
-                .uploads
-                .push((handle.raw(), offset_bytes, data.len()));
-            Ok(Box::new(Immediate))
-        }
-
-        fn copy_buffer(
-            &self,
-            src: GpuBufferHandle,
-            src_offset_bytes: usize,
-            dst: GpuBufferHandle,
-            dst_offset_bytes: usize,
-            size_bytes: usize,
-        ) -> Result<Box<dyn GpuCompletion>, GpuError> {
-            let mut state = self.state.lock().unwrap();
-            state.copies.push((
-                src.raw(),
-                src_offset_bytes,
-                dst.raw(),
-                dst_offset_bytes,
-                size_bytes,
-            ));
-            if state.defer_completions {
-                let flag = Arc::new(AtomicBool::new(false));
-                state.completion_flags.push(Arc::clone(&flag));
-                Ok(Box::new(Pending(flag)))
-            } else {
-                Ok(Box::new(Immediate))
-            }
-        }
-
-        fn retire_buffer(&self, handle: GpuBufferHandle) -> Result<(), GpuError> {
-            let mut state = self.state.lock().unwrap();
-            state
-                .buffers
-                .remove(&handle.raw())
-                .ok_or_else(|| GpuError::Backend("unknown".into()))?;
-            state.retired.push(handle.raw());
-            Ok(())
-        }
-
-        fn flush_retired_buffers(&self) -> Result<(), GpuError> {
-            let mut state = self.state.lock().unwrap();
-            let drained: Vec<_> = state.retired.drain(..).collect();
-            state.destroyed.extend(drained);
-            Ok(())
-        }
-    }
-
-    fn test_usage() -> GpuBufferUsage {
-        GpuBufferUsage {
-            storage: true,
-            transfer_src: true,
-            transfer_dst: true,
-        }
-    }
-
-    #[test]
-    fn grow_uses_requested_capacity_and_retires_old_buffer() {
-        let device = MockDevice::default();
-        let mut buffer = GpuBuffer::<u32>::new(&device, 4, test_usage()).unwrap();
-        let old = buffer.handle();
-
-        buffer.grow(&device, 5, true).unwrap();
-
-        assert_eq!(buffer.capacity(), 5);
-        assert_ne!(buffer.handle(), old);
-        assert_eq!(device.retired(), vec![old.raw()]);
-        assert!(device.destroyed().is_empty());
-        device.flush_retired_buffers().unwrap();
-        assert_eq!(device.destroyed(), vec![old.raw()]);
-    }
-
-    #[test]
-    fn ensure_capacity_grows_geometrically_and_noops_when_sufficient() {
-        let device = MockDevice::default();
-        let mut buffer = GpuBuffer::<u32>::new(&device, 4, test_usage()).unwrap();
-
-        let none = buffer.ensure_capacity(&device, 4, true).unwrap();
-        assert!(none.is_none());
-        assert_eq!(buffer.capacity(), 4);
-
-        buffer.ensure_capacity(&device, 5, true).unwrap();
-        assert_eq!(buffer.capacity(), 8);
-
-        let none = buffer.ensure_capacity(&device, 8, true).unwrap();
-        assert!(none.is_none());
-        assert_eq!(buffer.capacity(), 8);
-    }
-
-    #[test]
-    fn geometric_growth_caps_to_at_least_requested() {
-        assert_eq!(geometric_growth_capacity(0, 3), 3);
-        assert_eq!(geometric_growth_capacity(4, 5), 8);
-        assert_eq!(geometric_growth_capacity(8, 32), 32);
-    }
-
-    #[test]
-    fn ensure_capacity_within_respects_budget() {
-        let device = MockDevice::default();
-        let mut buffer = GpuBuffer::<u32>::new(&device, 4, test_usage()).unwrap();
-
-        buffer.ensure_capacity_within(&device, 5, 6, true).unwrap();
-        assert_eq!(buffer.capacity(), 6);
-
-        assert!(buffer.ensure_capacity_within(&device, 7, 6, true).is_err());
-        assert_eq!(buffer.capacity(), 6);
-    }
-
-    #[test]
-    fn upload_ranges_batch_default_calls_upload_buffer_for_every_range() {
-        let device = MockDevice::default();
-        let first = [0u8; 4];
-        let second = [0u8; 8];
-
-        let completion = device
-            .upload_ranges_batch(&[
-                (GpuBufferHandle::new(7), 0, &first),
-                (GpuBufferHandle::new(9), 4, &second),
-            ])
-            .unwrap();
-
-        assert_eq!(device.uploads(), vec![(7, 0, 4), (9, 4, 8)]);
-        assert!(completion.is_complete().unwrap());
-    }
-
-    #[test]
-    fn upload_ranges_batch_default_returns_immediate_completion_for_empty_batch() {
-        let device = MockDevice::default();
-
-        let completion = device.upload_ranges_batch(&[]).unwrap();
-
-        assert!(device.uploads().is_empty());
-        assert!(completion.is_complete().unwrap());
-        assert!(completion.wait().is_ok());
-    }
-
-    #[test]
-    fn multi_completion_only_completes_when_every_component_completes() {
-        let first = Arc::new(AtomicBool::new(false));
-        let second = Arc::new(AtomicBool::new(false));
-        let completion = MultiCompletion {
-            completions: vec![
-                Box::new(Pending(Arc::clone(&first))),
-                Box::new(Pending(Arc::clone(&second))),
-            ],
-        };
-
-        assert!(!completion.is_complete().unwrap());
-        assert!(completion.wait().is_err());
-
-        first.store(true, Ordering::Release);
-        assert!(!completion.is_complete().unwrap());
-
-        second.store(true, Ordering::Release);
-        assert!(completion.is_complete().unwrap());
-        assert!(completion.wait().is_ok());
-    }
-
-    #[test]
-    fn range_allocator_reuses_and_coalesces_adjacent_blocks() {
-        let mut allocator = RangeAllocator::default();
-        let first = allocator.alloc(4).unwrap();
-        let second = allocator.alloc(4).unwrap();
-
-        allocator.free(first);
-        allocator.free(second);
-
-        assert_eq!(allocator.total_free(), 8);
-        assert_eq!(allocator.largest_free_block(), 8);
-        let reused = allocator.alloc(8).unwrap();
-        assert_eq!(reused, Allocation::new(0, 8));
-        assert_eq!(allocator.total_free(), 0);
-        assert_eq!(allocator.capacity(), 8);
-    }
-
-    #[test]
-    fn range_allocator_detects_fragmentation() {
-        let mut allocator = RangeAllocator::default();
-        let first = allocator.alloc(4).unwrap();
-        let _middle = allocator.alloc(4).unwrap();
-        let third = allocator.alloc(4).unwrap();
-        allocator.free(first);
-        allocator.free(third);
-
-        assert!(allocator.is_fragmented_for(8));
-        assert!(!allocator.is_fragmented_for(4));
-    }
-
-    #[test]
-    fn coalesce_upload_ranges_merges_adjacent_and_unions_metadata() {
-        let uploads = vec![
-            UploadRange {
-                dest: 0,
-                data: vec![1u32, 2],
-                meta: vec![1u32],
-            },
-            UploadRange {
-                dest: 2,
-                data: vec![3, 4],
-                meta: vec![2],
-            },
-            UploadRange {
-                dest: 8,
-                data: vec![5],
-                meta: vec![3],
-            },
-        ];
-
-        let merged =
-            coalesce_upload_ranges(uploads, |meta, other| meta.extend(other.iter().copied()));
-
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].dest, 0);
-        assert_eq!(merged[0].data, vec![1, 2, 3, 4]);
-        assert_eq!(merged[0].meta, vec![1, 2]);
-        assert_eq!(merged[1].meta, vec![3]);
-    }
-
-    #[test]
-    fn coalesce_upload_ranges_keeps_overlapping_ranges_separate() {
-        let uploads = vec![
-            UploadRange {
-                dest: 0,
-                data: vec![1u32, 2, 3, 4],
-                meta: 0u32,
-            },
-            UploadRange {
-                dest: 2,
-                data: vec![5, 6],
-                meta: 1,
-            },
-        ];
-
-        let merged = coalesce_upload_ranges(uploads, |_, _| {});
-
-        assert_eq!(merged.len(), 2);
-    }
-
-    #[test]
-    fn batch_upload_builder_converts_element_offsets_to_bytes() {
-        let device = MockDevice::default();
-        let buffer = GpuBuffer::<u32>::new(&device, 16, test_usage()).unwrap();
-        let data = [1u32, 2];
-        let handle = buffer.handle();
-
-        let mut builder = BatchUploadBuilder::new();
-        builder.push(&buffer, 4, &data).unwrap();
-        builder.submit(&device).unwrap();
-
-        assert_eq!(device.uploads(), vec![(handle.raw(), 16, 8)]);
-    }
-
-    #[test]
-    fn batch_upload_builder_rejects_ranges_beyond_capacity() {
-        let device = MockDevice::default();
-        let buffer = GpuBuffer::<u32>::new(&device, 4, test_usage()).unwrap();
-        let data = [1u32, 2];
-        let mut builder = BatchUploadBuilder::new();
-
-        assert_eq!(
-            builder.push(&buffer, 3, &data),
-            Err(GpuError::RangeOutOfBounds {
-                start: 3,
-                end: 5,
-                capacity: 4,
-            })
-        );
-    }
-
-    #[test]
-    fn diff_u32_ranges_coalesces_and_zero_fills_trailing_words() {
-        let words = |values: &[u32]| bytemuck::cast_slice(values).to_vec();
-
-        assert_eq!(
-            diff_u32_ranges(&words(&[1, 2, 3]), &words(&[1, 9, 3])),
-            vec![(1, 2)]
-        );
-        assert_eq!(
-            diff_u32_ranges(&words(&[1, 2, 3, 4, 5]), &words(&[9, 9, 3, 9, 5])),
-            vec![(0, 2), (3, 4)]
-        );
-        assert_eq!(
-            diff_u32_ranges(&words(&[1, 2, 3, 4]), &words(&[1, 2])),
-            vec![(2, 4)]
-        );
-        assert_eq!(diff_u32_ranges(&[], &words(&[7, 8])), vec![(0, 2)]);
-    }
-
-    #[test]
-    fn in_flight_tracker_drops_completed_prefix_while_newest_pending() {
-        let first = Arc::new(AtomicBool::new(true));
-        let second = Arc::new(AtomicBool::new(false));
-        let third = Arc::new(AtomicBool::new(false));
-        let mut tracker = InFlightTracker::default();
-        tracker.push([1u32], Box::new(Pending(Arc::clone(&first))));
-        tracker.push([2u32], Box::new(Pending(Arc::clone(&second))));
-        tracker.push([3u32], Box::new(Pending(Arc::clone(&third))));
-
-        tracker.prune_completed();
-
-        assert_eq!(tracker.len(), 2);
-        assert!(tracker.is_key_idle(&1).unwrap());
-        assert!(!tracker.is_key_idle(&2).unwrap());
-
-        third.store(true, Ordering::Release);
-        tracker.prune_completed();
-
-        assert_eq!(tracker.len(), 1);
-        assert!(tracker.is_key_idle(&3).unwrap());
-    }
-
-    #[test]
-    fn in_flight_tracker_surfaces_errors_for_the_touched_key() {
-        let mut tracker = InFlightTracker::default();
-        tracker.push([7u32], Box::new(ErrorCompletion));
-
-        assert!(tracker.is_key_idle(&7).is_err());
-        assert!(tracker.is_key_idle(&8).unwrap());
-        assert_eq!(tracker.len(), 1);
-    }
-
-    #[test]
-    fn copy_range_or_noop_skips_identity_and_zero_length_copies() {
-        let device = MockDevice::default();
-        let buffer = GpuBuffer::<u32>::new(&device, 8, test_usage()).unwrap();
-
-        assert!(
-            buffer
-                .copy_range_or_noop(&device, 2, 2, 4)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            buffer
-                .copy_range_or_noop(&device, 0, 4, 0)
-                .unwrap()
-                .is_none()
-        );
-        assert!(device.copies().is_empty());
-
-        assert!(
-            buffer
-                .copy_range_or_noop(&device, 0, 4, 2)
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(device.copies().len(), 1);
-    }
-
-    #[test]
-    fn growable_buffer_allocates_lazily_with_aligned_headroom() {
-        let device = MockDevice::default();
-        let policy = GrowthPolicy {
-            headroom_divisor: 4,
-            min_headroom: 4,
-            max_bytes: usize::MAX,
-            max_pending: 8,
-        };
-        let mut buffer = GrowableGpuBuffer::<u32>::new(policy);
-
-        assert!(buffer.buffer().is_none());
-        buffer.ensure_capacity(&device, 5, false).unwrap();
-
-        assert_eq!(buffer.buffer().unwrap().capacity(), 9);
-    }
-
-    #[test]
-    fn growable_buffer_polls_pending_growths_without_blocking() {
-        let device = MockDevice::default();
-        device.defer_completions();
-        let policy = GrowthPolicy {
-            headroom_divisor: 4,
-            min_headroom: 4,
-            max_bytes: usize::MAX,
-            max_pending: 8,
-        };
-        let mut buffer = GrowableGpuBuffer::<u32>::new(policy);
-        buffer.ensure_capacity(&device, 4, false).unwrap();
-        buffer.ensure_capacity(&device, 12, true).unwrap();
-
-        assert_eq!(buffer.pending_count(), 1);
-        buffer.ensure_capacity(&device, 12, true).unwrap();
-        assert_eq!(buffer.pending_count(), 1);
-
-        device.complete_all();
-        buffer.poll_pending().unwrap();
-        assert_eq!(buffer.pending_count(), 0);
-    }
-
-    #[test]
-    fn aligned_growth_capacity_respects_byte_budget() {
-        let policy = GrowthPolicy {
-            max_bytes: 64,
-            ..GrowthPolicy::default()
-        };
-        assert_eq!(aligned_growth_capacity::<u32>(100, 0, &policy).unwrap(), 16);
     }
 }

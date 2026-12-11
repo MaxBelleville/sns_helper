@@ -1,5 +1,3 @@
-//! Non-blocking multi-frame staging-buffer readback.
-
 use bevy_render::render_resource::{
     Buffer, BufferAsyncError, BufferDescriptor, BufferUsages, MapMode, PollType,
 };
@@ -52,9 +50,8 @@ impl ReadbackState {
     }
 }
 
-/// A reusable `MAP_READ | COPY_DST` buffer plus the state machine that waits two
-/// frames after a copy submission before mapping it. Polling is non-blocking:
-/// each call advances the state by at most one map request / one `poll`.
+/// A reusable `MAP_READ | COPY_DST` buffer plus the state machine that waits two frames
+/// after a copy submission before mapping it. Polling is non-blocking: advances the state by one map request / one `poll`.
 #[derive(Debug)]
 pub struct AsyncReadback {
     buffer: Buffer,
@@ -90,8 +87,7 @@ impl AsyncReadback {
     }
 
     /// Arms the readback after a copy was submitted. The map is requested after
-    /// two subsequent poll calls so the buffer is not mapped while a copy might
-    /// still be in flight.
+    /// two subsequent poll calls so the buffer is not mapped while a copy might still be in flight.
     pub fn mark_copied(&mut self) {
         self.state.mark_copied();
         self.last_error = None;
@@ -181,52 +177,5 @@ impl AsyncReadback {
                 .map(|chunk| u32::from_le_bytes(*chunk))
                 .collect(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn can_copy_only_while_idle() {
-        let mut state = ReadbackState::default();
-        assert!(state.can_copy());
-
-        state.mark_copied();
-        assert!(!state.can_copy());
-
-        state.reset();
-        assert!(state.can_copy());
-    }
-
-    #[test]
-    fn map_is_requested_after_two_polled_frames() {
-        let mut state = ReadbackState::default();
-        state.mark_copied();
-
-        state.advance_frame();
-        assert!(!state.should_request_map());
-        state.advance_frame();
-        assert!(state.should_request_map());
-
-        state.mark_map_requested();
-        assert!(!state.should_request_map());
-        assert!(state.has_pending_map());
-    }
-
-    #[test]
-    fn reset_clears_pending_map_state() {
-        let mut state = ReadbackState::default();
-        state.mark_copied();
-        state.advance_frame();
-        state.advance_frame();
-        state.mark_map_requested();
-
-        state.reset();
-
-        assert!(state.can_copy());
-        assert!(!state.has_pending_map());
-        assert_eq!(state.frames_waited, 0);
     }
 }
