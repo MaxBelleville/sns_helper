@@ -104,6 +104,39 @@ pub trait GpuCompletion: Send {
     fn wait(&self) -> Result<(), GpuError>;
 }
 
+struct NoopCompletion;
+impl GpuCompletion for NoopCompletion {
+    fn is_complete(&self) -> Result<bool, GpuError> {
+        Ok(true)
+    }
+
+    fn wait(&self) -> Result<(), GpuError> {
+        Ok(())
+    }
+}
+
+struct MultiCompletion {
+    completions: Vec<Box<dyn GpuCompletion>>,
+}
+
+impl GpuCompletion for MultiCompletion {
+    fn is_complete(&self) -> Result<bool, GpuError> {
+        for completion in &self.completions {
+            if !completion.is_complete()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn wait(&self) -> Result<(), GpuError> {
+        for completion in &self.completions {
+            completion.wait()?;
+        }
+        Ok(())
+    }
+}
+
 /// A validated half-open range of buffer elements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuRange(StdRange<usize>);
@@ -157,6 +190,26 @@ pub trait GpuDevice {
         offset_bytes: usize,
         data: &[u8],
     ) -> Result<Box<dyn GpuCompletion>, GpuError>;
+    /// Uploads several byte ranges as one batch. Each tuple is `(handle, byte offset, data)`.
+    ///
+    /// The returned completion means all ranges are visible once it completes. Backends should
+    /// pre-validate every range before submitting anything; the default implementation falls back
+    /// to one [`Self::upload_buffer`] call per range, which preserves that guarantee only for
+    /// backends whose `upload_buffer` validates before submitting.
+    fn upload_ranges_batch(
+        &self,
+        uploads: &[(GpuBufferHandle, usize, &[u8])],
+    ) -> Result<Box<dyn GpuCompletion>, GpuError> {
+        if uploads.is_empty() {
+            return Ok(Box::new(NoopCompletion));
+        }
+        let mut completions = Vec::with_capacity(uploads.len());
+        for &(handle, offset_bytes, data) in uploads {
+            completions.push(self.upload_buffer(handle, offset_bytes, data)?);
+        }
+        Ok(Box::new(MultiCompletion { completions }))
+    }
+
     /// Backend offsets and size are bytes. Same-buffer overlapping copies must be rejected by
     /// the backend unless that backend explicitly supports them.
     fn copy_buffer(
@@ -407,6 +460,7 @@ fn geometric_growth_capacity(current: usize, min_capacity: usize) -> usize {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     struct Immediate;
@@ -421,6 +475,22 @@ mod tests {
         }
     }
 
+    struct Pending(Arc<AtomicBool>);
+
+    impl GpuCompletion for Pending {
+        fn is_complete(&self) -> Result<bool, GpuError> {
+            Ok(self.0.load(Ordering::Acquire))
+        }
+
+        fn wait(&self) -> Result<(), GpuError> {
+            if self.is_complete()? {
+                Ok(())
+            } else {
+                Err(GpuError::Backend("pending".into()))
+            }
+        }
+    }
+
     #[derive(Default)]
     struct MockState {
         next: u64,
@@ -428,6 +498,7 @@ mod tests {
         retired: Vec<u64>,
         destroyed: Vec<u64>,
         copies: Vec<(u64, usize, u64, usize, usize)>,
+        uploads: Vec<(u64, usize, usize)>,
     }
 
     #[derive(Clone, Default)]
@@ -442,6 +513,10 @@ mod tests {
 
         fn destroyed(&self) -> Vec<u64> {
             self.state.lock().unwrap().destroyed.clone()
+        }
+
+        fn uploads(&self) -> Vec<(u64, usize, usize)> {
+            self.state.lock().unwrap().uploads.clone()
         }
     }
 
@@ -470,10 +545,15 @@ mod tests {
 
         fn upload_buffer(
             &self,
-            _handle: GpuBufferHandle,
-            _offset_bytes: usize,
-            _data: &[u8],
+            handle: GpuBufferHandle,
+            offset_bytes: usize,
+            data: &[u8],
         ) -> Result<Box<dyn GpuCompletion>, GpuError> {
+            self.state
+                .lock()
+                .unwrap()
+                .uploads
+                .push((handle.raw(), offset_bytes, data.len()));
             Ok(Box::new(Immediate))
         }
 
@@ -572,5 +652,55 @@ mod tests {
 
         assert!(buffer.ensure_capacity_within(&device, 7, 6, true).is_err());
         assert_eq!(buffer.capacity(), 6);
+    }
+
+    #[test]
+    fn upload_ranges_batch_default_calls_upload_buffer_for_every_range() {
+        let device = MockDevice::default();
+        let first = [0u8; 4];
+        let second = [0u8; 8];
+
+        let completion = device
+            .upload_ranges_batch(&[
+                (GpuBufferHandle::new(7), 0, &first),
+                (GpuBufferHandle::new(9), 4, &second),
+            ])
+            .unwrap();
+
+        assert_eq!(device.uploads(), vec![(7, 0, 4), (9, 4, 8)]);
+        assert!(completion.is_complete().unwrap());
+    }
+
+    #[test]
+    fn upload_ranges_batch_default_returns_immediate_completion_for_empty_batch() {
+        let device = MockDevice::default();
+
+        let completion = device.upload_ranges_batch(&[]).unwrap();
+
+        assert!(device.uploads().is_empty());
+        assert!(completion.is_complete().unwrap());
+        assert!(completion.wait().is_ok());
+    }
+
+    #[test]
+    fn multi_completion_only_completes_when_every_component_completes() {
+        let first = Arc::new(AtomicBool::new(false));
+        let second = Arc::new(AtomicBool::new(false));
+        let completion = MultiCompletion {
+            completions: vec![
+                Box::new(Pending(Arc::clone(&first))),
+                Box::new(Pending(Arc::clone(&second))),
+            ],
+        };
+
+        assert!(!completion.is_complete().unwrap());
+        assert!(completion.wait().is_err());
+
+        first.store(true, Ordering::Release);
+        assert!(!completion.is_complete().unwrap());
+
+        second.store(true, Ordering::Release);
+        assert!(completion.is_complete().unwrap());
+        assert!(completion.wait().is_ok());
     }
 }

@@ -23,6 +23,11 @@ struct RegisteredBuffer {
     usage: BufferUsages,
 }
 
+struct StagingBuffer {
+    buffer: Buffer,
+    size_bytes: usize,
+}
+
 /// Bounds on how much VRAM the adapter may hold in retired/recycled buffers.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuPoolLimits {
@@ -59,6 +64,9 @@ impl Default for GpuPoolLimits {
 /// is limited by [`GpuPoolLimits`]; large buffers from a growth ladder are not retained. Buffer
 /// growth does not destroy GPU allocations that may still be referenced by in-flight work.
 ///
+/// Batched uploads use one grow-only staging buffer, kept for the lifetime of the adapter, so a
+/// flush needs a single `write_buffer` and a single command-buffer submission.
+///
 /// Completion polling is available on native and WebGPU targets. `wait` blocks through Bevy's
 /// device polling on native targets; on WebGPU it returns
 /// [`GpuError::BlockingWaitUnsupported`] until the queue callback has completed, since blocking
@@ -70,6 +78,7 @@ pub struct BevyGpuDevice {
     retired_buffers: Mutex<Vec<RegisteredBuffer>>,
     recycled_buffers: Mutex<Vec<RegisteredBuffer>>,
     pool_limits: Mutex<GpuPoolLimits>,
+    staging_buffer: Mutex<Option<StagingBuffer>>,
 }
 
 impl BevyGpuDevice {
@@ -90,6 +99,7 @@ impl BevyGpuDevice {
             retired_buffers: Mutex::new(Vec::new()),
             recycled_buffers: Mutex::new(Vec::new()),
             pool_limits: Mutex::new(pool_limits),
+            staging_buffer: Mutex::new(None),
         }
     }
 
@@ -124,6 +134,47 @@ impl BevyGpuDevice {
             render_device: self.render_device.clone(),
             complete,
         })
+    }
+
+    /// Returns a reusable upload staging buffer with at least `required_bytes` capacity.
+    ///
+    /// The allocation grows geometrically and is never shrunk. The previous buffer is dropped;
+    /// wgpu keeps it alive until in-flight work referencing it completes.
+    fn staging_buffer(&self, required_bytes: usize) -> Result<Buffer, GpuError> {
+        let mut staging = self
+            .staging_buffer
+            .lock()
+            .map_err(|_| GpuError::Backend("upload staging buffer lock poisoned".into()))?;
+        if let Some(existing) = staging.as_ref() {
+            if existing.size_bytes >= required_bytes {
+                return Ok(existing.buffer.clone());
+            }
+        }
+        let size_bytes = match staging
+            .as_ref()
+            .and_then(|existing| existing.size_bytes.checked_mul(2))
+        {
+            Some(doubled) => doubled.max(required_bytes),
+            None => required_bytes,
+        };
+        let size = u64::try_from(size_bytes).map_err(|_| GpuError::CapacityOverflow)?;
+        let max_buffer_size = self.render_device.limits().max_buffer_size;
+        if size > max_buffer_size {
+            return Err(GpuError::Backend(format!(
+                "upload staging buffer size {size} exceeds Bevy device limit {max_buffer_size}"
+            )));
+        }
+        let buffer = self.render_device.create_buffer(&BufferDescriptor {
+            label: Some("sns_helper batched upload staging"),
+            size,
+            usage: BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        *staging = Some(StagingBuffer {
+            buffer: buffer.clone(),
+            size_bytes,
+        });
+        Ok(buffer)
     }
 
     /// Moves retired GPU buffers into the reusable pool. Call at a safe point after GPU work that
@@ -289,6 +340,69 @@ impl GpuDevice for BevyGpuDevice {
         Ok(self.completion())
     }
 
+    fn upload_ranges_batch(
+        &self,
+        uploads: &[(GpuBufferHandle, usize, &[u8])],
+    ) -> Result<Box<dyn GpuCompletion>, GpuError> {
+        if uploads.is_empty() {
+            return Ok(Box::new(ImmediateCompletion));
+        }
+
+        let buffers = self
+            .buffers
+            .lock()
+            .map_err(|_| GpuError::Backend("GPU buffer registry lock poisoned".into()))?;
+        let (copies, total_bytes) = plan_batch(uploads, |handle| {
+            buffers
+                .get(&handle.raw())
+                .map(|entry| (entry.size_bytes, entry.usage))
+        })?;
+        if copies.is_empty() {
+            return Ok(Box::new(ImmediateCompletion));
+        }
+        let destinations = copies
+            .into_iter()
+            .map(|copy| {
+                let buffer = buffers
+                    .get(&copy.handle.raw())
+                    .ok_or_else(|| {
+                        GpuError::Backend(format!(
+                            "unknown GPU buffer handle {}",
+                            copy.handle.raw()
+                        ))
+                    })?
+                    .buffer
+                    .clone();
+                Ok((buffer, copy))
+            })
+            .collect::<Result<Vec<_>, GpuError>>()?;
+        drop(buffers);
+
+        let staging = self.staging_buffer(total_bytes)?;
+        let mut packed = Vec::with_capacity(total_bytes);
+        for &(_, _, data) in uploads {
+            packed.extend_from_slice(data);
+        }
+        self.render_queue.write_buffer(&staging, 0, &packed);
+
+        let mut encoder = self
+            .render_device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("sns_helper batched upload copy"),
+            });
+        for (destination, copy) in &destinations {
+            encoder.copy_buffer_to_buffer(
+                &staging,
+                copy.staging_offset,
+                destination,
+                copy.dst_offset,
+                copy.size,
+            );
+        }
+        self.render_queue.submit([encoder.finish()]);
+        Ok(self.completion())
+    }
+
     fn copy_buffer(
         &self,
         src: GpuBufferHandle,
@@ -447,6 +561,55 @@ fn validate_copy_alignment(offset: usize, size: usize) -> Result<(), GpuError> {
     Ok(())
 }
 
+#[derive(Debug)]
+struct BatchCopy {
+    handle: GpuBufferHandle,
+    dst_offset: u64,
+    staging_offset: u64,
+    size: u64,
+}
+
+fn plan_batch(
+    uploads: &[(GpuBufferHandle, usize, &[u8])],
+    lookup: impl Fn(GpuBufferHandle) -> Option<(usize, BufferUsages)>,
+) -> Result<(Vec<BatchCopy>, usize), GpuError> {
+    let mut copies = Vec::with_capacity(uploads.len());
+    let mut staging_offset = 0usize;
+    for &(handle, offset_bytes, data) in uploads {
+        validate_copy_alignment(offset_bytes, data.len())?;
+        let (capacity, usage) = lookup(handle).ok_or_else(|| {
+            GpuError::Backend(format!("unknown GPU buffer handle {}", handle.raw()))
+        })?;
+        if !usage.contains(BufferUsages::COPY_DST) {
+            return Err(GpuError::MissingUsage("transfer_dst"));
+        }
+        let end = offset_bytes
+            .checked_add(data.len())
+            .ok_or(GpuError::CapacityOverflow)?;
+        if end > capacity {
+            return Err(GpuError::RangeOutOfBounds {
+                start: offset_bytes,
+                end,
+                capacity,
+            });
+        }
+        if data.is_empty() {
+            continue;
+        }
+        copies.push(BatchCopy {
+            handle,
+            dst_offset: u64::try_from(offset_bytes).map_err(|_| GpuError::CapacityOverflow)?,
+            staging_offset: u64::try_from(staging_offset)
+                .map_err(|_| GpuError::CapacityOverflow)?,
+            size: u64::try_from(data.len()).map_err(|_| GpuError::CapacityOverflow)?,
+        });
+        staging_offset = staging_offset
+            .checked_add(data.len())
+            .ok_or(GpuError::CapacityOverflow)?;
+    }
+    Ok((copies, staging_offset))
+}
+
 fn allocate_handle_id() -> Result<u64, GpuError> {
     let mut current = NEXT_HANDLE.load(Ordering::Relaxed);
     loop {
@@ -498,5 +661,102 @@ fn trim_pool<T>(pool: &mut Vec<T>, limits: GpuPoolLimits, size_of: impl Fn(&T) -
     while !pool.is_empty() && (pool.len() > limits.max_buffers || total > limits.max_bytes) {
         let removed = pool.remove(0);
         total = total.saturating_sub(size_of(&removed));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lookup(
+        capacity: usize,
+        usage: BufferUsages,
+    ) -> impl Fn(GpuBufferHandle) -> Option<(usize, BufferUsages)> {
+        move |_| Some((capacity, usage))
+    }
+
+    #[test]
+    fn plan_batch_rejects_unaligned_offset() {
+        let data = [0u8; 4];
+
+        let error = plan_batch(
+            &[(GpuBufferHandle::new(1), 2, &data)],
+            lookup(16, BufferUsages::COPY_DST),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("multiples of 4"));
+    }
+
+    #[test]
+    fn plan_batch_rejects_unknown_handle() {
+        let data = [0u8; 4];
+
+        let error = plan_batch(&[(GpuBufferHandle::new(7), 0, &data)], |_| None).unwrap_err();
+
+        assert_eq!(
+            error,
+            GpuError::Backend("unknown GPU buffer handle 7".into())
+        );
+    }
+
+    #[test]
+    fn plan_batch_rejects_destination_without_copy_dst() {
+        let data = [0u8; 4];
+
+        let error = plan_batch(
+            &[(GpuBufferHandle::new(1), 0, &data)],
+            lookup(16, BufferUsages::COPY_SRC),
+        )
+        .unwrap_err();
+
+        assert_eq!(error, GpuError::MissingUsage("transfer_dst"));
+    }
+
+    #[test]
+    fn plan_batch_rejects_range_beyond_destination_capacity() {
+        let data = [0u8; 8];
+
+        let error = plan_batch(
+            &[(GpuBufferHandle::new(1), 12, &data)],
+            lookup(16, BufferUsages::COPY_DST),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            GpuError::RangeOutOfBounds {
+                start: 12,
+                end: 20,
+                capacity: 16,
+            }
+        );
+    }
+
+    #[test]
+    fn plan_batch_packs_nonempty_payloads_contiguously() {
+        let first = [1u8; 4];
+        let empty: [u8; 0] = [];
+        let second = [2u8; 8];
+
+        let (copies, total) = plan_batch(
+            &[
+                (GpuBufferHandle::new(1), 0, &first),
+                (GpuBufferHandle::new(2), 8, &empty),
+                (GpuBufferHandle::new(3), 4, &second),
+            ],
+            lookup(16, BufferUsages::COPY_DST),
+        )
+        .unwrap();
+
+        assert_eq!(total, 12);
+        assert_eq!(copies.len(), 2);
+        assert_eq!(
+            copies
+                .iter()
+                .map(|copy| (copy.staging_offset, copy.dst_offset, copy.size))
+                .collect::<Vec<_>>(),
+            vec![(0, 0, 4), (4, 4, 8)]
+        );
     }
 }
